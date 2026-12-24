@@ -292,6 +292,8 @@ pub struct Preferences {
     /// Home stack rows (Settings › Stacks).
     pub stacks: Vec<crate::stacks::StackConfig>,
     pub moonlight: crate::moonlight::MoonlightLink,
+    /// App that opens when a game starts (kept across re-pairing).
+    pub stream_app: crate::moonlight::StreamApp,
     /// Jellyfin sign-in (Quick Connect). The token is never logged.
     pub jellyfin: crate::jellyfin::JellyfinLink,
     /// Plex sign-in (plex.tv PIN). Tokens are never logged.
@@ -346,6 +348,7 @@ impl Default for Preferences {
             accent: Accent::default(),
             stacks: vec![],
             moonlight: Default::default(),
+            stream_app: Default::default(),
             jellyfin: Default::default(),
             plex: Default::default(),
             games: Default::default(),

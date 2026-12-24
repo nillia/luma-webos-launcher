@@ -36,6 +36,48 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// The app that plays the stream. Aurora is a Moonlight TV fork and reads the
+/// same launch parameters (`launch_params`), so only the app ID differs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamApp {
+    #[default]
+    Moonlight,
+    Aurora,
+}
+impl StreamApp {
+    pub const ALL: [Self; 2] = [Self::Moonlight, Self::Aurora];
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Moonlight => "com.limelight.webos",
+            Self::Aurora => "com.aurora.gamestream",
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Moonlight => "Moonlight",
+            Self::Aurora => "Aurora",
+        }
+    }
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Moonlight => Self::Aurora,
+            Self::Aurora => Self::Moonlight,
+        }
+    }
+    pub fn installed(self, apps: &[crate::model::App]) -> bool {
+        apps.iter().any(|app| app.id == self.id())
+    }
+    /// The chosen app, or the other one when only that is on the TV.
+    pub fn available(self, apps: &[crate::model::App]) -> Self {
+        if !self.installed(apps) && self.next().installed(apps) {
+            self.next()
+        } else {
+            self
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MoonlightLink {
@@ -1731,14 +1773,80 @@ mod tests {
     fn backwards_prefs_and_stack_options() {
         let prefs: crate::model::Preferences = serde_json::from_str("{}").unwrap();
         assert!(!prefs.moonlight.paired);
-        // Category, Card shape, Show, Move up, Move down, Unpair, Remove.
-        assert_eq!(crate::stacks::option_count("moonlight"), 7);
-        assert_eq!(crate::stacks::option_count("moonlight"), 7);
+        assert_eq!(prefs.stream_app, StreamApp::Moonlight);
+        // Category, Card shape, Streaming app, Show, Move up, Move down, Unpair, Remove.
+        assert_eq!(crate::stacks::option_count("moonlight"), 8);
+        assert_eq!(crate::stacks::option_count("jellyfin"), 7);
         let l = MoonlightLink::default();
         assert_eq!(
             serde_json::from_str::<MoonlightLink>(&serde_json::to_string(&l).unwrap()).unwrap(),
             l
         );
+    }
+    #[test]
+    fn stream_app_falls_back_to_the_installed_one() {
+        use crate::model::App;
+        let app = |a: StreamApp| App::new(a.id(), a.name());
+        let (moonlight, aurora) = (StreamApp::Moonlight, StreamApp::Aurora);
+        let both = [app(moonlight), app(aurora)];
+        assert_eq!(moonlight.available(&both), moonlight);
+        assert_eq!(aurora.available(&both), aurora);
+        assert_eq!(moonlight.available(&both[1..]), aurora);
+        assert_eq!(aurora.available(&both[..1]), moonlight);
+        // Inventory not loaded yet, or neither installed: keep the choice.
+        assert_eq!(aurora.available(&[]), aurora);
+        let prefs = crate::model::Preferences {
+            stream_app: aurora,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains("\"stream_app\":\"aurora\""));
+        let loaded: crate::model::Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.stream_app, aurora);
+    }
+    #[test]
+    fn games_row_options_switch_the_stream_app_and_keep_the_rest() {
+        use crate::state::{Effect, Page, STACKS_SECTION, SettingsLevel, State, Target};
+        let mut state = State::new(crate::model::Preferences::default());
+        state.page = Page::Settings;
+        state.section = STACKS_SECTION;
+        for source in ["moonlight", "jellyfin"] {
+            state.preferences.stacks.push(crate::stacks::StackConfig {
+                source: source.into(),
+                name: source.into(),
+                ..Default::default()
+            });
+            state.stack_items.push(vec![]);
+        }
+        state.preferences.moonlight.paired = true;
+        state.settings_level = SettingsLevel::StackConfig(0);
+        let press = |state: &mut State, option| {
+            state.focus = Target::StackOpt(option);
+            state.activate()
+        };
+        assert_eq!(press(&mut state, 2), vec![Effect::Save]);
+        assert_eq!(state.preferences.stream_app, StreamApp::Aurora);
+        assert_eq!(press(&mut state, 2), vec![Effect::Save]);
+        assert_eq!(state.preferences.stream_app, StreamApp::Moonlight);
+        let shown = state.preferences.stacks[0].show;
+        press(&mut state, 3);
+        assert_eq!(state.preferences.stacks[0].show, !shown);
+        press(&mut state, 5);
+        assert_eq!(state.preferences.stacks[1].source, "moonlight");
+        assert_eq!(state.settings_level, SettingsLevel::StackConfig(1));
+        press(&mut state, 4);
+        assert_eq!(state.preferences.stacks[0].source, "moonlight");
+        press(&mut state, 6);
+        assert!(!state.preferences.moonlight.paired);
+        press(&mut state, 7);
+        assert_eq!(state.preferences.stacks.len(), 1);
+        assert_eq!(state.preferences.stacks[0].source, "jellyfin");
+        // Other sources have no streaming app row: 2 is still Show on Home.
+        state.settings_level = SettingsLevel::StackConfig(0);
+        let shown = state.preferences.stacks[0].show;
+        press(&mut state, 2);
+        assert_eq!(state.preferences.stacks[0].show, !shown);
+        assert_eq!(state.preferences.stream_app, StreamApp::Moonlight);
     }
     #[test]
     fn pairing_screen_back_cancels() {

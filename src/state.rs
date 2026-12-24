@@ -1353,6 +1353,11 @@ impl State {
         }
     }
 
+    /// The app that opens when a game starts.
+    pub fn stream_app(&self) -> crate::moonlight::StreamApp {
+        self.preferences.stream_app.available(&self.inventory.apps)
+    }
+
     pub fn accent_colors(&self) -> (u32, u32) {
         let (a, b) = self.preferences.accent.colors();
         let Some((old_a, old_b, started)) = self.accent_transition else {
@@ -3860,6 +3865,17 @@ impl State {
                 if crate::stacks::compact(&self.preferences.stacks[i].source) {
                     let jellyfin = self.preferences.stacks[i].source == "jellyfin";
                     let plex = self.preferences.stacks[i].source == "plex";
+                    // Games have one row more than the media sources.
+                    let option = if jellyfin || plex {
+                        option
+                    } else if option == crate::stacks::STREAM_APP_OPTION {
+                        self.preferences.stream_app = self.preferences.stream_app.next();
+                        return vec![Effect::Save];
+                    } else if option > crate::stacks::STREAM_APP_OPTION {
+                        option - 1
+                    } else {
+                        option
+                    };
                     match option {
                         0 => {
                             let pick = crate::stacks::collection_choices(self, i)

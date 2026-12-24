@@ -126,9 +126,11 @@ pub const OPTION_COUNT: usize = 7;
 pub fn compact(source: &str) -> bool {
     matches!(source, "moonlight" | "jellyfin" | "plex")
 }
+/// Games only: Streaming app, between Card shape and Show on Home.
+pub const STREAM_APP_OPTION: usize = 2;
 pub fn option_count(source: &str) -> usize {
     if source == "moonlight" {
-        7
+        OPTION_COUNT + 1
     } else {
         OPTION_COUNT
     }

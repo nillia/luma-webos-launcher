@@ -39,7 +39,7 @@ Free and open source (MIT). Fork it, change it, ship it.
 **Games (Moonlight)**
 
 - Your Steam library from a PC running Sunshine or Apollo, shown as a stack with Steam artwork.
-- Game pages work like movie pages. **Play** opens the stream in Moonlight.
+- Game pages work like movie pages. **Play** opens the stream in Moonlight or [Aurora](https://github.com/GuiDev1994/aurora-tv) (Settings, Games row, **Streaming app**).
 
 **Smart Home (Home Assistant)**
 

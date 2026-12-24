@@ -1,6 +1,6 @@
 //! Root helper started by Luma (`luma --pad-watch`). A gamepad plugged into
-//! the TV goes straight to Moonlight, so Luma cannot see its buttons. This
-//! process reads them from evdev, and a double Start+Select while Moonlight
+//! the TV goes straight to the streaming app, so Luma cannot see its buttons.
+//! This process reads them from evdev, and a double Start+Select while the app
 //! streams leaves a flag and brings Luma back, which closes the game.
 use std::collections::HashSet;
 use std::io::Read;
@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "/media/developer/com.denisefremov.luma/moonlight-quit";
 pub const PIDFILE: &str = "/tmp/luma-pad-watch.pid";
-const MOONLIGHT: &str = "com.limelight.webos";
 const BTN_SELECT: u16 = 0x13a;
 const BTN_START: u16 = 0x13b;
 const EV_KEY: u16 = 1;
@@ -80,13 +79,19 @@ fn luna(uri: &str, payload: &str) -> String {
         .unwrap_or_default()
 }
 
-fn moonlight_in_front() -> bool {
-    luna(
+/// Any streaming app counts: this process does not read Luma's preferences.
+fn is_stream_app(reply: &str) -> bool {
+    let reply = reply.replace(' ', "");
+    crate::moonlight::StreamApp::ALL
+        .iter()
+        .any(|app| reply.contains(&format!("\"appId\":\"{}\"", app.id())))
+}
+
+fn stream_in_front() -> bool {
+    is_stream_app(&luna(
         "luna://com.webos.applicationManager/getForegroundAppInfo",
         "{}",
-    )
-    .replace(' ', "")
-    .contains(&format!("\"appId\":\"{MOONLIGHT}\""))
+    ))
 }
 
 pub fn run() -> ! {
@@ -114,7 +119,7 @@ pub fn run() -> ! {
         }
         match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok((code, down)) => {
-                if chord.key(code, down, Instant::now()) && moonlight_in_front() {
+                if chord.key(code, down, Instant::now()) && stream_in_front() {
                     eprintln!("Luma pad watch: Start+Select twice, closing the game");
                     let _ = std::fs::write(FLAG, b"1");
                     luna(
@@ -132,6 +137,15 @@ pub fn run() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_stream_apps_count_as_a_stream() {
+        let reply = |id| format!("{{ \"appId\": \"{id}\", \"returnValue\": true }}");
+        assert!(is_stream_app(&reply("com.limelight.webos")));
+        assert!(is_stream_app(&reply("com.aurora.gamestream")));
+        assert!(!is_stream_app(&reply("com.denisefremov.luma")));
+        assert!(!is_stream_app(""));
+    }
 
     #[test]
     fn double_start_select_fires_once() {

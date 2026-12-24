@@ -1694,18 +1694,21 @@ fn moonlight_hosts(out: &mut Scene, state: &State, assets: &Assets) {
         moonlight_steps(out, state);
     }
 }
-/// What has to happen before Luma can pair: Luma streams through the Moonlight
-/// app, so that app must be installed, set up and paired with the PC first.
+/// What has to happen before Luma can pair: Luma streams through Moonlight or
+/// Aurora, so one of them must be installed, set up and paired with the PC first.
 fn moonlight_steps(out: &mut Scene, state: &State) {
     let apps = &state.inventory.apps;
-    let missing = !apps.is_empty() && !apps.iter().any(|a| a.id == "com.limelight.webos");
+    let missing = !apps.is_empty()
+        && !crate::moonlight::StreamApp::ALL
+            .iter()
+            .any(|a| a.installed(apps));
     let steps = [
         if missing {
-            "1. Install Moonlight from Homebrew Channel. It is not on this TV yet"
+            "1. Install Moonlight or Aurora from Homebrew Channel. Neither is on this TV yet"
         } else {
-            "1. Install Moonlight from Homebrew Channel"
+            "1. Install Moonlight or Aurora from Homebrew Channel"
         },
-        "2. Open Moonlight, pair it with your PC and pick resolution, FPS and bitrate",
+        "2. Open it, pair it with your PC and pick resolution, FPS and bitrate",
         "3. Come back and pair Luma too. The PC asks for a second PIN",
     ];
     let line = 44.;
@@ -2208,7 +2211,14 @@ fn stack_config(out: &mut Scene, state: &State, assets: &Assets, i: usize) {
             )
         };
         let jellyfin = jellyfin || stack.source == "plex";
-        let rows = [
+        let apps = &state.inventory.apps;
+        let chosen = state.preferences.stream_app;
+        let stream_app = if apps.is_empty() || chosen.installed(apps) {
+            chosen.name().to_owned()
+        } else {
+            format!("{} · Not installed", chosen.name())
+        };
+        let mut rows = vec![
             (
                 if jellyfin { "Row" } else { "Category" },
                 Some(category.as_str()),
@@ -2233,6 +2243,12 @@ fn stack_config(out: &mut Scene, state: &State, assets: &Assets, i: usize) {
             },
             ("Remove", None, false),
         ];
+        if !jellyfin {
+            rows.insert(
+                crate::stacks::STREAM_APP_OPTION,
+                ("Streaming app", Some(stream_app.as_str()), false),
+            );
+        }
         for (k, (name, value, chevron)) in rows.into_iter().enumerate() {
             cell(
                 out,

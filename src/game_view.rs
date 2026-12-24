@@ -89,7 +89,11 @@ fn draw_game(
     let source = if info.is_some() {
         format!("{} · STEAM", game.host.to_uppercase())
     } else {
-        format!("{} · MOONLIGHT", game.host.to_uppercase())
+        format!(
+            "{} · {}",
+            game.host.to_uppercase(),
+            state.stream_app().name().to_uppercase()
+        )
     };
     let at = out.draw.len();
     let kw = assets.width("GAME", kick).ceil();
@@ -352,7 +356,7 @@ fn draw_game(
         c(0xffffff, 0.85),
         false,
     );
-    // How to leave the stream: Moonlight has the gamepad, not Luma. With root,
+    // How to leave the stream: its app has the gamepad, not Luma. With root,
     // pad_watch closes the game on a double Start+Select.
     let hint = if state.root.is_some() {
         "To exit the game, press Start + Select twice"

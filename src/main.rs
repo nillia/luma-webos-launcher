@@ -362,11 +362,15 @@ fn effects(
                             state.launching = true;
                             state.moonlight_launched = true;
                             platform.send(Request::MoonlightLaunch(
+                                state.stream_app(),
                                 state.preferences.moonlight.clone(),
                                 id,
                             ));
                         } else {
-                            state.notify("Desktop preview: launch Moonlight");
+                            state.notify(format!(
+                                "Desktop preview: launch {}",
+                                state.stream_app().name()
+                            ));
                         }
                     } else {
                         state.moonlight_pending = Some(id);
@@ -1288,11 +1292,15 @@ fn moonlight_tick(state: &mut State, preferences_path: &std::path::Path, platfor
                         state.launching = true;
                         state.moonlight_launched = true;
                         platform.send(Request::MoonlightLaunch(
+                            state.stream_app(),
                             state.preferences.moonlight.clone(),
                             id,
                         ));
                     } else {
-                        state.notify("Desktop preview: would launch Moonlight");
+                        state.notify(format!(
+                            "Desktop preview: would launch {}",
+                            state.stream_app().name()
+                        ));
                     }
                 }
             }
@@ -1386,7 +1394,10 @@ fn moonlight_tick(state: &mut State, preferences_path: &std::path::Path, platfor
                             "Game closed on {}",
                             state.preferences.moonlight.host_name
                         ));
-                        platform.send(Request::CloseApp("com.limelight.webos".into()));
+                        // Both: the choice may have changed since the game started.
+                        for app in moonlight::StreamApp::ALL {
+                            platform.send(Request::CloseApp(app.id().into()));
+                        }
                     }
                     Err(error) => {
                         if let Some(game) = state.game.as_mut() {
