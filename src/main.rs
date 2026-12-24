@@ -1066,11 +1066,10 @@ fn jellyfin_tick(state: &mut State, preferences_path: &std::path::Path, platform
                     .send(jellyfin::Command::Views(state.preferences.jellyfin.clone()));
             }
             jellyfin::Response::Items(index, items) => {
-                if state.stack_items.len() <= index {
-                    state.stack_items.resize(index + 1, vec![]);
-                }
-                state.stack_items[index] = items;
+                state.rows_failed = 0;
+                state.set_row(index, items);
             }
+            jellyfin::Response::Unreachable => state.rows_unreachable(),
             jellyfin::Response::Views(views) => state.jellyfin_views = views,
             jellyfin::Response::Details(detail) => state.media_detail(*detail),
             jellyfin::Response::Album(album) => state.album_details(*album),
@@ -1184,10 +1183,7 @@ fn plex_tick(state: &mut State, preferences_path: &std::path::Path, platform: &P
                 plex_service().send(plex::Command::Views(state.preferences.plex.clone()));
             }
             plex::Response::Items(index, items) => {
-                if state.stack_items.len() <= index {
-                    state.stack_items.resize(index + 1, vec![]);
-                }
-                state.stack_items[index] = items;
+                state.set_row(index, items);
             }
             plex::Response::Views(views) => state.plex_views = views,
             plex::Response::Details(detail) => state.media_detail(*detail),
@@ -1595,6 +1591,8 @@ fn web_player_params(state: &State, request: &player::OpenRequest) -> serde_json
 }
 
 fn stacks_refresh(state: &mut State) {
+    state.rows_at = Some(Instant::now());
+    state.rows_due = None;
     if state.preferences.plex.linked() {
         let wanted = state
             .preferences
@@ -2529,6 +2527,7 @@ fn run() -> Result<(), String> {
     let mut text_active = false;
     let mut initial_focus = options.script.is_empty();
     let scripted_input = !options.script.is_empty();
+    state.rows_due = (!scripted_input).then(Instant::now);
     let mut scene = compose(
         &mut state,
         &assets,
@@ -2858,6 +2857,9 @@ fn run() -> Result<(), String> {
             signals_pending = true;
             platform.send(Request::Signals);
         }
+        if visible && state.rows_due.is_some_and(|at| at <= Instant::now()) {
+            stacks_refresh(&mut state);
+        }
         // A failed app list retries by itself: there is no error card to press.
         if state.error.is_some() && !state.loading && retry_at.elapsed() >= Duration::from_secs(10)
         {
@@ -3134,6 +3136,7 @@ fn run() -> Result<(), String> {
                     WindowEvent::Shown | WindowEvent::Restored | WindowEvent::FocusGained => {
                         if !visible {
                             jellyfin::remote::stop();
+                            state.rows_on_return();
                         }
                         visible = true;
                         state.dirty = true;

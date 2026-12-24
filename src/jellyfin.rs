@@ -87,6 +87,8 @@ pub enum Response {
     Linked(JellyfinLink),
     Failed(String),
     Items(usize, Vec<StackItem>),
+    /// A row got no answer: it keeps what it shows and is asked for again.
+    Unreachable,
     Views(Vec<(String, String)>),
     Details(Box<Detail>),
     Play(Box<crate::player::OpenRequest>),
@@ -511,7 +513,7 @@ fn collection_items(
     link: &JellyfinLink,
     collection: &str,
     limit: usize,
-) -> Vec<Value> {
+) -> Option<Vec<Value>> {
     let user = &link.user_id;
     let path = match collection {
         "resume" => {
@@ -531,7 +533,7 @@ fn collection_items(
         ),
         view => {
             let Some(parent) = view.strip_prefix("view:") else {
-                return vec![];
+                return Some(vec![]);
             };
             format!(
                 "/Items?userId={user}&ParentId={parent}&Recursive=true&IncludeItemTypes=Movie,Series\
@@ -539,7 +541,7 @@ fn collection_items(
             )
         }
     };
-    list(get(agent, link, &path))
+    Some(list(Some(get(agent, link, &path)?)))
 }
 
 /// (Jellyfin id, title) the card shows: an episode opens its series.
@@ -600,7 +602,11 @@ fn fetch(
         let mut targets = vec![];
         // Episodes fold into their series: ask for more, keep 20 cards.
         let max = crate::stacks::HOME_ROW_MAX;
-        for item in collection_items(&agent, link, &collection, max * 2) {
+        let Some(items) = collection_items(&agent, link, &collection, max * 2) else {
+            let _ = reply.send(Response::Unreachable);
+            continue;
+        };
+        for item in items {
             let (item, title) = card_target(&item);
             if item.is_empty() || seen.contains(&item) || targets.len() >= max {
                 continue;
@@ -1363,6 +1369,25 @@ mod tests {
     }
 
     #[test]
+    fn a_row_without_an_answer_is_not_an_empty_row() {
+        let link = server(|request| {
+            if request.contains("/Items/Latest?") {
+                (503, String::new())
+            } else {
+                (200, json!({"Items": []}).to_string())
+            }
+        });
+        let (reply, answers) = mpsc::channel();
+        let rows = vec![(0, "latest".to_owned()), (1, "resume".to_owned())];
+        fetch(&reply, &std::env::temp_dir(), &link, rows);
+        assert!(matches!(answers.try_recv(), Ok(Response::Unreachable)));
+        let Ok(Response::Items(1, items)) = answers.try_recv() else {
+            panic!("the second row has no answer");
+        };
+        assert!(items.is_empty() && answers.try_recv().is_err());
+    }
+
+    #[test]
     fn play_picks_the_film_or_the_next_episode() {
         let link = server(|request| {
             let episode = |number: i64, played: bool, share: f64| {
@@ -1486,7 +1511,7 @@ mod tests {
         let link: JellyfinLink =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let agent = agent();
-        let cards = collection_items(&agent, &link, "albums", 3);
+        let cards = collection_items(&agent, &link, "albums", 3).unwrap_or_default();
         assert!(!cards.is_empty(), "no albums");
         let (guid, title) = card_target(&cards[0]);
         let id = card_id(&guid);

@@ -3489,3 +3489,50 @@ fn typed_pc_address_is_visible_with_the_tv_keyboard() {
     );
     assert!(shows(&state, "Manual entry"));
 }
+
+#[test]
+fn rows_load_again_on_return_and_after_a_try_without_an_answer() {
+    let wait = |state: &State| {
+        state.rows_due.map(|at| {
+            at.saturating_duration_since(std::time::Instant::now())
+                .as_secs_f32()
+                .round() as u64
+        })
+    };
+    let mut state = ready();
+    state.rows_on_return();
+    assert_eq!(wait(&state), Some(0));
+    // Just loaded: a quick look at another app asks for nothing.
+    state.rows_due = None;
+    state.rows_at = Some(std::time::Instant::now());
+    state.rows_on_return();
+    assert_eq!(wait(&state), None);
+    let mut waits = vec![];
+    for _ in 0..9 {
+        state.rows_due = None;
+        state.rows_unreachable();
+        state.rows_unreachable();
+        waits.push(wait(&state).unwrap());
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+}
+
+#[test]
+fn a_shorter_row_keeps_a_valid_focus() {
+    let mut state = ready();
+    state.preferences.stacks.push(crate::stacks::StackConfig {
+        source: "jellyfin".into(),
+        show: true,
+        ..Default::default()
+    });
+    let cards = |n: usize| vec![crate::stacks::StackItem::default(); n];
+    state.set_row(0, cards(6));
+    state.focus = Target::StackCard(0, 5);
+    state.set_row(0, cards(8));
+    assert_eq!(state.focus, Target::StackCard(0, 5));
+    // Two posters, then the View Library card.
+    state.set_row(0, cards(2));
+    assert_eq!(state.focus, Target::StackCard(0, 2));
+    state.set_row(0, cards(0));
+    assert_eq!(state.focus, Target::Nav(0));
+}

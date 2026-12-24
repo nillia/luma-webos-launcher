@@ -559,6 +559,12 @@ pub struct State {
     pub web_player_item: Option<i64>,
     /// Why a title did not start in another app, shown on the way back.
     pub play_error: Option<String>,
+    /// When the Home rows load next: at the start, on the way back to Luma and
+    /// after a try without an answer.
+    pub rows_due: Option<Instant>,
+    /// The last load, and how many in a row got no answer.
+    pub rows_at: Option<Instant>,
+    pub rows_failed: u32,
     pub notice: Option<(String, Instant)>,
     pub error: Option<String>,
     pub dirty: bool,
@@ -741,6 +747,9 @@ impl State {
             movie_prefetch: (None, std::collections::HashSet::new()),
             web_player_item: None,
             play_error: None,
+            rows_due: None,
+            rows_at: None,
+            rows_failed: 0,
             notice: None,
             error: None,
             dirty: true,
@@ -1354,6 +1363,47 @@ impl State {
         } else {
             motion::CARD_CASCADE_END
         }
+    }
+
+    /// Back in Luma: what was watched or added elsewhere shows in the rows. A
+    /// quick look at another app does not ask the servers again.
+    pub fn rows_on_return(&mut self) {
+        if self
+            .rows_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.rows_due = Some(Instant::now());
+        }
+    }
+
+    /// Ask again after 5, 10, 20… seconds, at most every 5 minutes: after a
+    /// cold start the network of the TV needs some time.
+    pub fn rows_unreachable(&mut self) {
+        // Several rows of one load count as one try.
+        if self.rows_due.is_some() {
+            return;
+        }
+        let wait = Duration::from_secs((5 << self.rows_failed.min(6)).min(300));
+        self.rows_failed += 1;
+        self.rows_due = Some(Instant::now() + wait);
+    }
+
+    /// New cards for one row. A focused card that is gone gives the focus to
+    /// the last one of its row, or to the header when the row is empty.
+    pub fn set_row(&mut self, index: usize, items: Vec<crate::stacks::StackItem>) {
+        if self.stack_items.len() <= index {
+            self.stack_items.resize(index + 1, vec![]);
+        }
+        self.stack_items[index] = items;
+        if let Target::StackCard(row, card) = self.focus {
+            let shown = crate::stacks::row_shown(self, row);
+            if shown == 0 {
+                self.focus = Target::Nav(0);
+            } else if card > shown {
+                self.focus = Target::StackCard(row, shown);
+            }
+        }
+        self.dirty = true;
     }
 
     /// The app that opens when a game starts.
