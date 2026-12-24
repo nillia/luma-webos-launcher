@@ -436,10 +436,20 @@ fn effects(
             Effect::MediaPlay(request) if jellyfin::owns(request.id) => {
                 if !state.launching {
                     state.launching = true;
-                    jellyfin_service().send(jellyfin::Command::Play(
-                        state.preferences.jellyfin.clone(),
-                        request,
-                    ));
+                    let link = state.preferences.jellyfin.clone();
+                    let app = state
+                        .jellyfin_app()
+                        .map(|a| (a.id.clone(), a.title.clone()));
+                    if platform.webos
+                        && let Some((id, title)) = app
+                    {
+                        // The title card reads the new watch time on the way back.
+                        state.web_player_item = Some(request.id);
+                        platform.send(Request::Launch(id));
+                        jellyfin_service().send(jellyfin::Command::PlayOn(link, request, title));
+                    } else {
+                        jellyfin_service().send(jellyfin::Command::Play(link, request));
+                    }
                 }
             }
             Effect::MediaPlay(_) => state.notify("Unknown media source"),
@@ -3105,6 +3115,9 @@ fn run() -> Result<(), String> {
                     }
                     WindowEvent::FocusLost => press = None,
                     WindowEvent::Shown | WindowEvent::Restored | WindowEvent::FocusGained => {
+                        if !visible {
+                            jellyfin::stop_remote();
+                        }
                         visible = true;
                         state.dirty = true;
                         // Double Start+Select on a TV gamepad (pad_watch): close the game.

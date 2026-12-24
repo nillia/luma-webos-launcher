@@ -68,6 +68,8 @@ pub enum Command {
     Views(JellyfinLink),
     Details(JellyfinLink, i64),
     Play(JellyfinLink, PlayRequest),
+    /// Play in another app that was just opened; the last field is its name.
+    PlayOn(JellyfinLink, PlayRequest, String),
     /// Songs and cover of an album card.
     Album(JellyfinLink, i64),
     /// Play an album card from this song, in order or shuffled.
@@ -117,6 +119,11 @@ impl Service {
                     }
                     Command::Details(link, id) => details(&reply, &cache, &link, id),
                     Command::Play(link, request) => play(&reply, &link, request),
+                    Command::PlayOn(link, request, app) => {
+                        let attempt = REMOTE.fetch_add(1, Ordering::SeqCst) + 1;
+                        let reply = reply.clone();
+                        thread::spawn(move || play_on(&reply, &link, request, &app, attempt));
+                    }
                     Command::Album(link, id) => album(&reply, &cache, &link, id),
                     Command::PlayAlbum(link, id, start, shuffle) => {
                         play_album(&reply, &link, id, start, shuffle)
@@ -1104,6 +1111,237 @@ fn hls_url(link: &JellyfinLink, item: &str, source: &str, session: &str) -> Stri
     )
 }
 
+/// What Play starts: the title, its episodes (series only) and the chosen one.
+struct Chosen {
+    item: Value,
+    list: Vec<Value>,
+    position: Option<usize>,
+}
+impl Chosen {
+    fn target(&self) -> &Value {
+        self.position.map_or(&self.item, |i| &self.list[i])
+    }
+}
+
+fn choose(
+    agent: &ureq::Agent,
+    link: &JellyfinLink,
+    guid: &str,
+    request: &PlayRequest,
+) -> Result<Chosen, &'static str> {
+    let item = get(
+        agent,
+        link,
+        &format!("/Items/{guid}?userId={}", link.user_id),
+    )
+    .ok_or("This title is not on the server any more")?;
+    if text(&item, "Type") != "Series" {
+        return Ok(Chosen {
+            item,
+            list: vec![],
+            position: None,
+        });
+    }
+    let list = episodes(agent, link, guid);
+    let wanted = request.episode.or_else(|| {
+        // Next up: the episode in progress, else the first one not watched.
+        list.iter()
+            .find(|e| {
+                let (watched, share) = played(e);
+                !watched && share > 0.
+            })
+            .or_else(|| list.iter().find(|e| !played(e).0))
+            .or(list.first())
+            .map(season_number)
+    });
+    let position = wanted
+        .and_then(|w| list.iter().position(|e| season_number(e) == w))
+        .ok_or("No episode to play")?;
+    Ok(Chosen {
+        item,
+        list,
+        position: Some(position),
+    })
+}
+
+/// Jellyfin clients for webOS that Play can open instead of Luma Player.
+const CLIENTS: [&str; 7] = [
+    "org.jellyfin.webos",
+    "org.litefin.app",
+    "org.moonfin.webos",
+    "com.breezyfin.app",
+    "com.ocenfin.app",
+    "com.sostk.nativejelly",
+    "nl.timsas.jellyfin.multiuser",
+];
+
+/// The clients on this TV, in the order of `CLIENTS`.
+pub fn clients(apps: &[crate::model::App]) -> Vec<&crate::model::App> {
+    CLIENTS
+        .iter()
+        .filter_map(|id| apps.iter().find(|app| app.id == *id))
+        .collect()
+}
+
+/// Playing in another app: Luma opens it and then uses Jellyfin's own remote
+/// control, because the official app takes no title as a launch parameter. An
+/// app without remote control simply stays on its first screen.
+struct RemoteTiming {
+    /// A cold start of a web app takes several seconds.
+    wait: Duration,
+    /// From the first sight of the session to the command: the app loads its Home.
+    settle: Duration,
+    /// Sent again once when nothing plays by then.
+    retry: Duration,
+    poll: Duration,
+}
+const REMOTE_TIMING: RemoteTiming = RemoteTiming {
+    wait: Duration::from_secs(45),
+    settle: Duration::from_secs(2),
+    retry: Duration::from_secs(12),
+    poll: Duration::from_secs(1),
+};
+const REMOTE_TRIES: u32 = 2;
+static REMOTE: AtomicU64 = AtomicU64::new(0);
+
+/// Back in Luma: do not start a title in the other app any more.
+pub fn stop_remote() {
+    REMOTE.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The session of the opened app, among everything the user has running.
+fn remote_session<'a>(sessions: &'a [Value], link: &JellyfinLink, app: &str) -> Option<&'a Value> {
+    // Luma's own session shows the address the server sees for this TV.
+    let here = sessions
+        .iter()
+        .find(|s| text(s, "DeviceId") == link.device_id)
+        .map(|s| text(s, "RemoteEndPoint"))
+        .filter(|address| !address.is_empty());
+    let app = app.to_lowercase();
+    sessions
+        .iter()
+        .filter(|s| {
+            s.get("SupportsRemoteControl").and_then(Value::as_bool) == Some(true)
+                && text(s, "UserId") == link.user_id
+                && text(s, "DeviceId") != link.device_id
+        })
+        .filter_map(|s| {
+            let client = text(s, "Client").to_lowercase();
+            let webos = client.contains("webos");
+            // "Jellyfin" alone would also match the phone and browser clients.
+            let named = client.contains(&app) && (webos || !app.contains("jellyfin"));
+            (named || webos).then(|| {
+                let near = here.as_ref() == Some(&text(s, "RemoteEndPoint"));
+                ((named, near, text(s, "LastActivityDate")), s)
+            })
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, s)| s)
+}
+
+fn play_on(
+    reply: &mpsc::Sender<Response>,
+    link: &JellyfinLink,
+    request: PlayRequest,
+    app: &str,
+    attempt: u64,
+) {
+    let agent = agent();
+    let Some(guid) = item_of(request.id) else {
+        return;
+    };
+    let chosen = match choose(&agent, link, &guid, &request) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            let _ = reply.send(Response::Failed(why.to_owned()));
+            return;
+        }
+    };
+    let target = chosen.target();
+    let id = text(target, "Id");
+    let ticks = target
+        .get("UserData")
+        .and_then(|d| d.get("PlaybackPositionTicks"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut query = format!("playCommand=PlayNow&itemIds={id}&startPositionTicks={ticks}");
+    // Without a choice on the title card, the app uses its own subtitle settings.
+    if let Some(want) = &request.subtitle {
+        query.push_str(&subtitle_query(&agent, link, &id, want));
+    }
+    if !remote_play(&agent, link, app, &id, &query, attempt, &REMOTE_TIMING) {
+        eprintln!("Jellyfin: {app} did not start the title");
+    }
+}
+
+fn subtitle_query(agent: &ureq::Agent, link: &JellyfinLink, id: &str, want: &str) -> String {
+    get(agent, link, &format!("/Items/{id}?userId={}", link.user_id))
+        .and_then(|item| item.get("MediaSources")?.as_array()?.first().cloned())
+        .and_then(|source| {
+            let index = streams(&source, "Subtitle")
+                .iter()
+                .find(|s| stream_label(s) == want)?
+                .get("Index")?
+                .as_i64()?;
+            Some(format!(
+                "&mediaSourceId={}&subtitleStreamIndex={index}",
+                text(&source, "Id")
+            ))
+        })
+        .unwrap_or_default()
+}
+
+/// Whether the app plays the title in the end.
+fn remote_play(
+    agent: &ureq::Agent,
+    link: &JellyfinLink,
+    app: &str,
+    id: &str,
+    query: &str,
+    attempt: u64,
+    timing: &RemoteTiming,
+) -> bool {
+    let started = Instant::now();
+    let mut seen: Option<Instant> = None;
+    let mut sent: Option<Instant> = None;
+    let mut tries = 0;
+    let current = || REMOTE.load(Ordering::SeqCst) == attempt;
+    while started.elapsed() < timing.wait && current() {
+        let sessions = get(agent, link, "/Sessions")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        if let Some(session) = remote_session(&sessions, link, app) {
+            if session
+                .get("NowPlayingItem")
+                .is_some_and(|item| text(item, "Id") == id)
+            {
+                return true;
+            }
+            let settled = seen.get_or_insert_with(Instant::now).elapsed() >= timing.settle;
+            if settled
+                && tries < REMOTE_TRIES
+                && sent.is_none_or(|t| t.elapsed() >= timing.retry)
+                && current()
+            {
+                let _ = agent
+                    .post(&format!(
+                        "{}/Sessions/{}/Playing?{query}",
+                        link.server,
+                        text(session, "Id")
+                    ))
+                    .header("Authorization", &auth(&link.device_id, &link.token))
+                    .send_empty();
+                sent = Some(Instant::now());
+                tries += 1;
+            }
+        } else {
+            seen = None;
+        }
+        thread::sleep(timing.poll);
+    }
+    false
+}
+
 fn play(reply: &mpsc::Sender<Response>, link: &JellyfinLink, request: PlayRequest) {
     let agent = agent();
     let Some(guid) = item_of(request.id) else {
@@ -1112,39 +1350,13 @@ fn play(reply: &mpsc::Sender<Response>, link: &JellyfinLink, request: PlayReques
     let fail = |why: &str| {
         let _ = reply.send(Response::Failed(why.to_owned()));
     };
-    let Some(item) = get(
-        &agent,
-        link,
-        &format!("/Items/{guid}?userId={}", link.user_id),
-    ) else {
-        return fail("This title is not on the server any more");
+    let chosen = match choose(&agent, link, &guid, &request) {
+        Ok(chosen) => chosen,
+        Err(why) => return fail(why),
     };
-    let series = text(&item, "Type") == "Series";
-    let list = if series {
-        episodes(&agent, link, &guid)
-    } else {
-        vec![]
-    };
-    let position = if series {
-        let wanted = request.episode.or_else(|| {
-            // Next up: the episode in progress, else the first one not watched.
-            list.iter()
-                .find(|e| {
-                    let (watched, share) = played(e);
-                    !watched && share > 0.
-                })
-                .or_else(|| list.iter().find(|e| !played(e).0))
-                .or(list.first())
-                .map(season_number)
-        });
-        let Some(i) = wanted.and_then(|w| list.iter().position(|e| season_number(e) == w)) else {
-            return fail("No episode to play");
-        };
-        Some(i)
-    } else {
-        None
-    };
-    let target = position.map_or(&item, |i| &list[i]);
+    let target = chosen.target();
+    let (item, list, position) = (&chosen.item, &chosen.list, chosen.position);
+    let series = position.is_some();
     let target_id = text(target, "Id");
     let info = agent
         .post(&format!(
@@ -1203,7 +1415,7 @@ fn play(reply: &mpsc::Sender<Response>, link: &JellyfinLink, request: PlayReques
         .as_ref()
         .and_then(|want| subtitles.iter().position(|t| &t.name == want));
     let neighbour = |i: Option<usize>| i.and_then(|i| list.get(i)).map(season_number);
-    let title = text(&item, "Name");
+    let title = text(item, "Name");
     let (title, episode_line) = match position {
         Some(i) => {
             let (season, number) = season_number(&list[i]);
@@ -1283,6 +1495,190 @@ fn play(reply: &mpsc::Sender<Response>, link: &JellyfinLink, request: PlayReques
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Jellyfin server of one closure: "METHOD /path?query" to a JSON body.
+    fn server(mut answer: impl FnMut(&str) -> String + Send + 'static) -> JellyfinLink {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let request = first.rsplit_once(' ').map_or("", |r| r.0).to_owned();
+                let body = answer(&request);
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        JellyfinLink {
+            server: format!("http://{address}"),
+            user_id: "me".into(),
+            token: "t".into(),
+            device_id: "luma".into(),
+            ..Default::default()
+        }
+    }
+
+    fn session(id: &str, client: &str, address: &str, date: &str) -> Value {
+        json!({"Id": id, "Client": client, "UserId": "me", "DeviceId": format!("d-{id}"),
+            "RemoteEndPoint": address, "LastActivityDate": date, "SupportsRemoteControl": true})
+    }
+
+    #[test]
+    fn remote_session_is_the_opened_app_on_this_tv() {
+        let link = JellyfinLink {
+            user_id: "me".into(),
+            device_id: "luma".into(),
+            ..Default::default()
+        };
+        let mut luma = session("0", "Luma", "10.0.0.30", "9");
+        luma["DeviceId"] = json!("luma");
+        let mut other_user = session("5", "Jellyfin for WebOS", "10.0.0.30", "9");
+        other_user["UserId"] = json!("someone");
+        let mut closed = session("6", "Jellyfin for WebOS", "10.0.0.30", "9");
+        closed["SupportsRemoteControl"] = json!(false);
+        let mut all = vec![
+            luma,
+            session("1", "Jellyfin Web", "10.0.0.30", "8"),
+            session("2", "Jellyfin iOS", "10.0.0.14", "8"),
+            other_user,
+            closed,
+        ];
+        let pick = |all: &[Value], app| remote_session(all, &link, app).map(|s| text(s, "Id"));
+        // Phones, browsers, other users and closed apps never get the command.
+        assert_eq!(pick(&all, "Jellyfin"), None);
+        all.push(session("3", "Jellyfin for WebOS", "10.0.0.31", "7"));
+        assert_eq!(pick(&all, "Jellyfin").as_deref(), Some("3"));
+        all.push(session("4", "Jellyfin for WebOS", "10.0.0.30", "6"));
+        assert_eq!(pick(&all, "Jellyfin").as_deref(), Some("4"));
+        all.push(session("7", "Litefin", "10.0.0.30", "5"));
+        assert_eq!(pick(&all, "Litefin").as_deref(), Some("7"));
+        assert_eq!(pick(&all, "Jellyfin").as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn remote_play_waits_for_the_app_and_stops_when_luma_returns() {
+        use std::sync::{Arc, Mutex};
+        let timing = RemoteTiming {
+            wait: Duration::from_secs(5),
+            settle: Duration::from_millis(30),
+            retry: Duration::from_millis(60),
+            poll: Duration::from_millis(10),
+        };
+        // The app appears on the third look and ignores the first command.
+        let posts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = posts.clone();
+        let mut looks = 0;
+        let link = server(move |request| {
+            if request.starts_with("POST") {
+                log.lock().unwrap().push(request.to_owned());
+                return String::new();
+            }
+            looks += 1;
+            if looks < 3 {
+                return "[]".into();
+            }
+            let mut tv = session("tv", "Jellyfin for WebOS", "", "1");
+            if log.lock().unwrap().len() > 1 {
+                tv["NowPlayingItem"] = json!({"Id": "film"});
+            }
+            json!([tv]).to_string()
+        });
+        let query = "playCommand=PlayNow&itemIds=film&startPositionTicks=70";
+        let play = |link: &JellyfinLink, attempt| {
+            remote_play(&agent(), link, "Jellyfin", "film", query, attempt, &timing)
+        };
+        let attempt = REMOTE.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(play(&link, attempt));
+        let expected = format!("POST /Sessions/tv/Playing?{query}");
+        assert_eq!(*posts.lock().unwrap(), [expected.clone(), expected]);
+
+        // Back in Luma: an older attempt sends nothing.
+        stop_remote();
+        posts.lock().unwrap().clear();
+        assert!(!play(&link, attempt));
+        assert!(posts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn play_picks_the_film_or_the_next_episode() {
+        let link = server(|request| {
+            let episode = |number: i64, played: bool, share: f64| {
+                json!({"Id": format!("e{number}"), "Type": "Episode", "ParentIndexNumber": 1,
+                    "IndexNumber": number, "UserData": {"Played": played, "PlayedPercentage": share}})
+            };
+            if request.contains("/Items/film?") {
+                json!({"Id": "film", "Type": "Movie"}).to_string()
+            } else if request.contains("/Items/show?") {
+                json!({"Id": "show", "Type": "Series"}).to_string()
+            } else if request.contains("/Items/gone?") {
+                String::new()
+            } else {
+                json!({"Items": [episode(1, true, 0.), episode(2, false, 0.), episode(3, false, 40.)]})
+                    .to_string()
+            }
+        });
+        let agent = agent();
+        let target = |guid: &str, episode| {
+            let request = PlayRequest {
+                episode,
+                ..Default::default()
+            };
+            choose(&agent, &link, guid, &request).map(|c| text(c.target(), "Id"))
+        };
+        assert_eq!(target("film", None).unwrap(), "film");
+        assert_eq!(target("show", None).unwrap(), "e3");
+        assert_eq!(target("show", Some((1, 1))).unwrap(), "e1");
+        assert_eq!(target("show", Some((2, 1))), Err("No episode to play"));
+        assert!(target("gone", None).is_err());
+    }
+
+    #[test]
+    fn jellyfin_row_switches_between_luma_player_and_installed_clients() {
+        use crate::model::App;
+        use crate::state::{Effect, Page, STACKS_SECTION, SettingsLevel, State, Target};
+        let mut state = State::new(crate::model::Preferences::default());
+        let apps = vec![
+            App::new("org.litefin.app", "Litefin"),
+            App::new("netflix", "Netflix"),
+            App::new("org.jellyfin.webos", "Jellyfin"),
+        ];
+        state.set_inventory(
+            crate::model::Inventory {
+                apps,
+                inputs: vec![],
+            },
+            None,
+        );
+        state.page = Page::Settings;
+        state.section = STACKS_SECTION;
+        state.preferences.stacks.push(crate::stacks::StackConfig {
+            source: "jellyfin".into(),
+            ..Default::default()
+        });
+        state.stack_items.push(vec![]);
+        state.settings_level = SettingsLevel::StackConfig(0);
+        let mut seen = vec![];
+        for _ in 0..4 {
+            seen.push(state.jellyfin_app().map(|a| a.title.clone()));
+            state.focus = Target::StackOpt(crate::stacks::APP_OPTION);
+            assert_eq!(state.activate(), vec![Effect::Save]);
+        }
+        let name = |n: &str| Some(n.to_owned());
+        assert_eq!(seen, [None, name("Jellyfin"), name("Litefin"), None]);
+        // The client was removed from the TV: Luma Player again.
+        state.inventory.apps.clear();
+        assert!(state.jellyfin_app().is_none());
+    }
 
     /// Real LAN: `cargo test discover_lan -- --ignored --nocapture`.
     #[test]

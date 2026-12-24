@@ -2251,11 +2251,19 @@ fn stack_config(out: &mut Scene, state: &State, assets: &Assets, i: usize) {
             },
             ("Remove", None, false),
         ];
-        if !jellyfin {
-            rows.insert(
-                crate::stacks::STREAM_APP_OPTION,
+        let player = state
+            .jellyfin_app()
+            .map_or("Luma Player", |app| app.title.as_str());
+        match stack.source.as_str() {
+            "moonlight" => rows.insert(
+                crate::stacks::APP_OPTION,
                 ("Streaming app", Some(stream_app.as_str()), false),
-            );
+            ),
+            "jellyfin" => rows.insert(
+                crate::stacks::APP_OPTION,
+                ("Play with", Some(player), false),
+            ),
+            _ => {}
         }
         for (k, (name, value, chevron)) in rows.into_iter().enumerate() {
             cell(

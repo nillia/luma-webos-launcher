@@ -296,6 +296,8 @@ pub struct Preferences {
     pub stream_app: crate::moonlight::StreamApp,
     /// Jellyfin sign-in (Quick Connect). The token is never logged.
     pub jellyfin: crate::jellyfin::JellyfinLink,
+    /// App ID of the Jellyfin client that plays; empty for Luma Player.
+    pub jellyfin_player: String,
     /// Plex sign-in (plex.tv PIN). Tokens are never logged.
     pub plex: crate::plex::PlexLink,
     /// Played, first seen and favourite games (kept across re-pairing).
@@ -350,6 +352,7 @@ impl Default for Preferences {
             moonlight: Default::default(),
             stream_app: Default::default(),
             jellyfin: Default::default(),
+            jellyfin_player: String::new(),
             plex: Default::default(),
             games: Default::default(),
             playback_progress: BTreeMap::new(),

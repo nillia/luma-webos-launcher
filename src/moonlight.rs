@@ -1776,7 +1776,8 @@ mod tests {
         assert_eq!(prefs.stream_app, StreamApp::Moonlight);
         // Category, Card shape, Streaming app, Show, Move up, Move down, Unpair, Remove.
         assert_eq!(crate::stacks::option_count("moonlight"), 8);
-        assert_eq!(crate::stacks::option_count("jellyfin"), 7);
+        assert_eq!(crate::stacks::option_count("jellyfin"), 8);
+        assert_eq!(crate::stacks::option_count("plex"), 7);
         let l = MoonlightLink::default();
         assert_eq!(
             serde_json::from_str::<MoonlightLink>(&serde_json::to_string(&l).unwrap()).unwrap(),
@@ -1810,7 +1811,7 @@ mod tests {
         let mut state = State::new(crate::model::Preferences::default());
         state.page = Page::Settings;
         state.section = STACKS_SECTION;
-        for source in ["moonlight", "jellyfin"] {
+        for source in ["moonlight", "plex"] {
             state.preferences.stacks.push(crate::stacks::StackConfig {
                 source: source.into(),
                 name: source.into(),
@@ -1840,8 +1841,8 @@ mod tests {
         assert!(!state.preferences.moonlight.paired);
         press(&mut state, 7);
         assert_eq!(state.preferences.stacks.len(), 1);
-        assert_eq!(state.preferences.stacks[0].source, "jellyfin");
-        // Other sources have no streaming app row: 2 is still Show on Home.
+        assert_eq!(state.preferences.stacks[0].source, "plex");
+        // Plex has no app row: 2 is still Show on Home.
         state.settings_level = SettingsLevel::StackConfig(0);
         let shown = state.preferences.stacks[0].show;
         press(&mut state, 2);

@@ -1358,6 +1358,26 @@ impl State {
         self.preferences.stream_app.available(&self.inventory.apps)
     }
 
+    /// The app that plays Jellyfin titles; `None` is Luma Player, also when
+    /// the chosen app is not on the TV any more.
+    pub fn jellyfin_app(&self) -> Option<&App> {
+        crate::jellyfin::clients(&self.inventory.apps)
+            .into_iter()
+            .find(|app| app.id == self.preferences.jellyfin_player)
+    }
+
+    /// Luma Player, then each installed client, then Luma Player again.
+    fn next_jellyfin_app(&self) -> String {
+        let clients = crate::jellyfin::clients(&self.inventory.apps);
+        let next = clients
+            .iter()
+            .position(|app| app.id == self.preferences.jellyfin_player)
+            .map_or(0, |i| i + 1);
+        clients
+            .get(next)
+            .map_or_else(String::new, |app| app.id.clone())
+    }
+
     pub fn accent_colors(&self) -> (u32, u32) {
         let (a, b) = self.preferences.accent.colors();
         let Some((old_a, old_b, started)) = self.accent_transition else {
@@ -3865,13 +3885,17 @@ impl State {
                 if crate::stacks::compact(&self.preferences.stacks[i].source) {
                     let jellyfin = self.preferences.stacks[i].source == "jellyfin";
                     let plex = self.preferences.stacks[i].source == "plex";
-                    // Games have one row more than the media sources.
-                    let option = if jellyfin || plex {
+                    // Games and Jellyfin have one row more: the app that opens.
+                    let option = if plex {
                         option
-                    } else if option == crate::stacks::STREAM_APP_OPTION {
-                        self.preferences.stream_app = self.preferences.stream_app.next();
+                    } else if option == crate::stacks::APP_OPTION {
+                        if jellyfin {
+                            self.preferences.jellyfin_player = self.next_jellyfin_app();
+                        } else {
+                            self.preferences.stream_app = self.preferences.stream_app.next();
+                        }
                         return vec![Effect::Save];
-                    } else if option > crate::stacks::STREAM_APP_OPTION {
+                    } else if option > crate::stacks::APP_OPTION {
                         option - 1
                     } else {
                         option
