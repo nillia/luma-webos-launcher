@@ -3460,3 +3460,32 @@ fn unsupported_saved_media_source_is_ignored_without_losing_other_settings() {
     assert_eq!(prefs.stacks[0].collection, "recent");
     assert!(prefs.luma_player);
 }
+
+#[test]
+fn typed_pc_address_is_visible_with_the_tv_keyboard() {
+    use crate::state::{STACKS_SECTION, SettingsLevel, TextField};
+    let shows = |state: &State, wanted: &str| {
+        scene(state)
+            .draw
+            .iter()
+            .any(|d| matches!(d, crate::renderer::Draw::Text(value, ..) if value == wanted))
+    };
+    let mut state = ready();
+    state.open_settings();
+    state.section = STACKS_SECTION;
+    state.settings_level = SettingsLevel::MoonlightHosts;
+    assert!(shows(&state, "Manual entry"));
+    // The TV keyboard draws no text field of its own.
+    state.open_keyboard(TextField::MoonlightAddress);
+    state.overlay = Some(Overlay::SystemKeyboard);
+    assert!(shows(&state, "|"));
+    state.text("192.168.42.112");
+    assert!(shows(&state, "192.168.42.112|"));
+    state.delete();
+    assert!(shows(&state, "192.168.42.11|"));
+    assert_eq!(
+        state.finish_text_input(),
+        vec![Effect::MoonlightProbe("192.168.42.11".into())]
+    );
+    assert!(shows(&state, "Manual entry"));
+}

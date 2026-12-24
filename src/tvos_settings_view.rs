@@ -1646,6 +1646,14 @@ fn moonlight_hosts(out: &mut Scene, state: &State, assets: &Assets) {
         );
     }
     let n = state.moonlight_hosts.len();
+    // The TV's own keyboard has no text field, so the row shows what is typed.
+    let address = if state.text_input_active()
+        && state.keyboard_field == crate::state::TextField::MoonlightAddress
+    {
+        format!("{}|", state.moonlight_ip_draft)
+    } else {
+        "Manual entry".into()
+    };
     cell(
         out,
         state,
@@ -1654,7 +1662,7 @@ fn moonlight_hosts(out: &mut Scene, state: &State, assets: &Assets) {
         list_cell(n),
         CellContent {
             name: "Enter IP address",
-            value: Some("Manual entry"),
+            value: Some(&address),
             desc: None,
             chevron: true,
             checked: false,
