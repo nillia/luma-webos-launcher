@@ -557,6 +557,8 @@ pub struct State {
     /// media item playing in the web player: its card refreshes watched
     /// marks and progress when Luma comes back to the foreground.
     pub web_player_item: Option<i64>,
+    /// Why a title did not start in another app, shown on the way back.
+    pub play_error: Option<String>,
     pub notice: Option<(String, Instant)>,
     pub error: Option<String>,
     pub dirty: bool,
@@ -738,6 +740,7 @@ impl State {
             movie_prefetch_busy: None,
             movie_prefetch: (None, std::collections::HashSet::new()),
             web_player_item: None,
+            play_error: None,
             notice: None,
             error: None,
             dirty: true,
@@ -1361,14 +1364,14 @@ impl State {
     /// The app that plays Jellyfin titles; `None` is Luma Player, also when
     /// the chosen app is not on the TV any more.
     pub fn jellyfin_app(&self) -> Option<&App> {
-        crate::jellyfin::clients(&self.inventory.apps)
+        crate::jellyfin::remote::clients(&self.inventory.apps)
             .into_iter()
             .find(|app| app.id == self.preferences.jellyfin_player)
     }
 
     /// Luma Player, then each installed client, then Luma Player again.
     fn next_jellyfin_app(&self) -> String {
-        let clients = crate::jellyfin::clients(&self.inventory.apps);
+        let clients = crate::jellyfin::remote::clients(&self.inventory.apps);
         let next = clients
             .iter()
             .position(|app| app.id == self.preferences.jellyfin_player)

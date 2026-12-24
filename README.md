@@ -35,7 +35,7 @@ Free and open source (MIT). Fork it, change it, ship it.
 - A built-in HTML5 player (`com.denisefremov.luma.player`) with audio and subtitle track selection, quality and seek previews. Playback progress syncs back to your server.
 - Music: albums, songs and a now-playing screen.
 - Plex support is new and less tested than Jellyfin.
-- Jellyfin titles can open in an installed client such as the official Jellyfin app (Settings, Jellyfin row, **Play with**). Luma starts them there with Jellyfin's remote control, so sign in to both with the same user.
+- Jellyfin titles can open in an installed client such as the official Jellyfin app (Settings, Jellyfin row, **Play with**). Litefin opens the title directly; the official app is started with Jellyfin's remote control, so sign in to both with the same user.
 
 **Games (Moonlight)**
 

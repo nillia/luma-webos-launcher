@@ -443,10 +443,12 @@ fn effects(
                     if platform.webos
                         && let Some((id, title)) = app
                     {
-                        // The title card reads the new watch time on the way back.
-                        state.web_player_item = Some(request.id);
-                        platform.send(Request::Launch(id));
-                        jellyfin_service().send(jellyfin::Command::PlayOn(link, request, title));
+                        let player = jellyfin::remote::Player {
+                            id,
+                            title,
+                            attempt: jellyfin::remote::begin(),
+                        };
+                        jellyfin_service().send(jellyfin::Command::PlayIn(link, request, player));
                     } else {
                         jellyfin_service().send(jellyfin::Command::Play(link, request));
                     }
@@ -1072,6 +1074,20 @@ fn jellyfin_tick(state: &mut State, preferences_path: &std::path::Path, platform
             jellyfin::Response::Views(views) => state.jellyfin_views = views,
             jellyfin::Response::Details(detail) => state.media_detail(*detail),
             jellyfin::Response::Album(album) => state.album_details(*album),
+            jellyfin::Response::OpenApp { app, params, card } => {
+                // The title card reads the new watch time on the way back.
+                state.web_player_item = Some(card);
+                state.play_error = None;
+                platform.send(match params {
+                    Some(params) => Request::LaunchWith(app, params),
+                    None => Request::Launch(app),
+                });
+            }
+            // Behind the other app nobody would see it: keep it for the way back.
+            jellyfin::Response::NotStarted(message) if state.web_player_item.is_some() => {
+                state.play_error = Some(message);
+            }
+            jellyfin::Response::NotStarted(message) => state.notify(message),
             jellyfin::Response::Play(mut request) => {
                 state.launching = false;
                 // Albums play in the background; the album card stays open.
@@ -2816,6 +2832,7 @@ fn run() -> Result<(), String> {
                     state.launching = false;
                     match result {
                         Err(error) => {
+                            jellyfin::remote::stop();
                             eprintln!("{error}");
                             if error == platform::INSTALL_PLAYER_MESSAGE {
                                 state.notify(platform::INSTALL_PLAYER_MESSAGE);
@@ -3116,7 +3133,7 @@ fn run() -> Result<(), String> {
                     WindowEvent::FocusLost => press = None,
                     WindowEvent::Shown | WindowEvent::Restored | WindowEvent::FocusGained => {
                         if !visible {
-                            jellyfin::stop_remote();
+                            jellyfin::remote::stop();
                         }
                         visible = true;
                         state.dirty = true;
@@ -3132,6 +3149,9 @@ fn run() -> Result<(), String> {
                         }
                         if webos {
                             pending.push(Effect::Refresh);
+                        }
+                        if let Some(message) = state.play_error.take() {
+                            state.notify(message);
                         }
                         // Back from the web player: media has the new watch time.
                         if let Some(id) = state.web_player_item.take()

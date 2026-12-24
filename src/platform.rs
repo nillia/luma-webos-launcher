@@ -34,6 +34,8 @@ pub fn redirect_to_home() -> Result<bool, String> {
 pub enum Request {
     Refresh,
     Launch(String),
+    /// Launch with parameters, for an app that opens a title by itself.
+    LaunchWith(String, Value),
     MoonlightLaunch(
         crate::moonlight::StreamApp,
         crate::moonlight::MoonlightLink,
@@ -102,6 +104,17 @@ impl Platform {
                             wake: true,
                             home_auto_launch: Some(false),
                         }))
+                    }),
+                    Request::LaunchWith(id, params) => Response::Launched(if !webos {
+                        Ok(())
+                    } else if valid_app_id(&id) {
+                        call(
+                            "luna://com.webos.applicationManager/launch",
+                            json!({"id": id, "params": params}),
+                        )
+                        .map(|_| ())
+                    } else {
+                        Err("Invalid application identifier".into())
                     }),
                     Request::WebPlayer(params) => Response::Launched(if webos {
                         // Launch directly. A getAppInfo preflight may require extra
